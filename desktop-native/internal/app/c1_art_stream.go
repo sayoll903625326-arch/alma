@@ -281,7 +281,7 @@ func (a *App) c1ArtStreamPath(s *artState, raw string) string {
 // stream shows).
 func (a *App) c1ArtStreamSelect(s *artState, raw string) {
 	path := a.c1ArtStreamPath(s, raw)
-	if path == "" {
+	if path == "" || s.files.editing || s.files.saving {
 		return
 	}
 	st := &s.files
@@ -294,7 +294,7 @@ func (a *App) c1ArtStreamSelect(s *artState, raw string) {
 		}
 		st.reveal = path
 	}
-	a.artSelectFile(s, path)
+	a.artShowFile(s, path)
 }
 
 // c1ArtStreamExpand opens the folders of the files being written, until
@@ -421,6 +421,9 @@ func c1ArtInsertNode(tree []*api.ArtFileNode, parts []string, full string) []*ap
 // c1ArtStreamView puts the streamed text in the preview of a file being
 // written, and reloads the file from disk once the write is done.
 func (a *App) c1ArtStreamView(s *artState) {
+	if s.files.editing || s.files.saving {
+		return
+	}
 	st := &a.c1Art().stream
 	v := &s.files.view
 	f := a.c1ArtStreamFileAt(v.path)
@@ -438,7 +441,6 @@ func (a *App) c1ArtStreamView(s *artState) {
 	}
 	v.kind = artKindText
 	v.missing, v.loading, v.err = false, false, ""
-	s.files.editing = false
 	if st.viewPath != v.path || st.viewVer != f.ver || v.content == nil {
 		v.content = &api.ArtFileContent{Content: f.content, Path: v.path}
 		st.viewPath, st.viewVer = v.path, f.ver

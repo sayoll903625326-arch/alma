@@ -67,7 +67,9 @@ type artFilesState struct {
 	delPath    string
 	delPres    presence
 
-	view artFileView
+	view      artFileView
+	tabs      []string
+	revealTab bool
 
 	wrap       bool
 	wrapLoaded bool
@@ -78,6 +80,7 @@ type artFilesState struct {
 	editing    bool
 	draft      string
 	saving     bool
+	saveSeq    int
 	saveErr    string
 
 	codeScroll ui.ScrollState
@@ -136,13 +139,19 @@ func (v *artFileView) tooLarge() bool { return v.content != nil && v.content.Too
 
 func (st *artFilesState) bind(a *App, s *artState) {
 	st.remember(s)
+	st.dropBlockedRequest()
 	var extCl *api.Client
 	var gotoPath string
 	var gotoLine int
 	if st.pending != "" {
 		extCl, gotoPath, gotoLine = st.extClient, st.gotoPath, st.gotoLine
 	}
-	*st = artFilesState{pending: st.pending, extClient: extCl, gotoPath: gotoPath, gotoLine: gotoLine, wrap: st.wrap, wrapLoaded: st.wrapLoaded}
+	// 保持序号递增，切换工作区后旧请求不能覆盖新打开的同名文件。
+	*st = artFilesState{
+		pending: st.pending, extClient: extCl, gotoPath: gotoPath, gotoLine: gotoLine,
+		wrap: st.wrap, wrapLoaded: st.wrapLoaded, treeSeq: st.treeSeq + 1,
+		view: artFileView{seq: st.view.seq + 1}, saveSeq: st.saveSeq + 1,
+	}
 	st.expanded = map[string]bool{}
 	// The folders left open in this workspace open again (T3Code #35067).
 	for k, v := range s.filesMem[s.wsPath] {
@@ -166,11 +175,14 @@ func (st *artFilesState) remember(s *artState) {
 
 func (st *artFilesState) leave(a *App, s *artState) {
 	st.remember(s)
+	st.dropBlockedRequest()
+	st.saveSeq++
 	st.treeSeq++
 	st.view.seq++
 	st.tree, st.loaded, st.loading, st.loadErr = nil, false, false, ""
 	st.view = artFileView{seq: st.view.seq}
 	st.selected = ""
+	st.tabs = nil
 	if st.pending == "" {
 		st.extClient = nil
 	}
@@ -344,10 +356,16 @@ func (s *artState) extCl(a *App) *api.Client {
 
 // artSelectFile opens path in the preview.
 func (a *App) artSelectFile(s *artState, path string) {
-	st := &s.files
-	if st.editing && st.view.path != path {
-		st.editing, st.saveErr = false, ""
+	if s.files.editing || s.files.saving {
+		return
 	}
+	a.artShowFile(s, path)
+	s.files.openTab(path)
+}
+
+// 自动显示生成中的文件时不占用用户打开的标签。
+func (a *App) artShowFile(s *artState, path string) {
+	st := &s.files
 	if !c1ArtIsAbs(path) {
 		st.extClient = nil
 	}
@@ -554,12 +572,7 @@ func artNotFound(err error) bool {
 
 // artCloseFile is the preview's X.
 func (a *App) artCloseFile(s *artState) {
-	st := &s.files
-	st.view.seq++
-	st.view = artFileView{seq: st.view.seq}
-	st.selected = ""
-	st.extClient = nil
-	st.editing, st.saveErr = false, ""
+	a.artCloseTab(s, s.files.view.path)
 }
 
 // artRevealPath expands path's parents and selects it in the tree.
@@ -578,9 +591,17 @@ func (a *App) artRevealPath(s *artState, path string) {
 	}
 }
 
+// 正在编辑时忽略跳转，避免完成编辑或切换项目后意外打开旧请求。
+func (st *artFilesState) dropBlockedRequest() {
+	if st.pending != "" && (st.editing || st.saving) {
+		st.pending, st.gotoPath, st.gotoLine, st.extClient = "", "", 0, nil
+	}
+}
+
 // artOpenPending opens what artOpenFile asked for, once the tree is in.
 func (a *App) artOpenPending(s *artState) {
 	st := &s.files
+	st.dropBlockedRequest()
 	if st.pending == "" {
 		return
 	}
@@ -612,6 +633,7 @@ func (a *App) artOpenPending(s *artState) {
 		// its link still showed the version first read (Discord: 南京最清纯).
 		st.selected = p
 		a.artLoadFile(s, p, false)
+		st.openTab(p)
 		return
 	}
 	a.artSelectFile(s, p)
@@ -639,17 +661,46 @@ func (a *App) artFilesTab(c *ui.Context, p *theme.Palette, s *artState) {
 		a.artLoadTree(s)
 	}
 	a.artOpenPending(s)
-	ui.Row(c.Key("art-files")).Grow(1).FillWidth().MinHeight(0).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
+	body := ui.Row(c.Key("art-files")).Grow(1).FillWidth().MinHeight(0).MinWidth(0).AlignItems(ui.Stretch)
+	// 用实际可见宽度决定分栏，不让目录的拖动或历史宽度改变布局方向。
+	width := body.LayoutBounds().W
+	if width == 0 {
+		width = s.width
+		c.Invalidate()
+	}
+	const minPreviewWidth = 300
+	maxTreeWidth := min(float32(artExplorerMax), width-minPreviewWidth)
+	stacked := maxTreeWidth < artExplorerMin
+	if stacked {
+		body.Column()
+	}
+	body.Children(func() {
 		if !s.explorerCollapsed {
-			w := s.explorerW
-			if w < artExplorerMin {
-				w = artExplorerMin
+			tree := ui.Column(c.Key("art-explorer")).Shrink(0).MinHeight(0).BorderColor(p.Border)
+			treeOnly := stacked && st.view.path == ""
+			w := min(maxTreeWidth, max(float32(artExplorerMin), s.explorerW))
+			switch {
+			case treeOnly:
+				tree.Grow(1)
+			case stacked:
+				tree.HeightPercent(100.0/3).BorderWidth(0, 0, 1, 0)
+			default:
+				tree.Width(w).BorderWidth(0, 1, 0, 0)
 			}
-			ui.Column(c.Key("art-explorer")).Width(w).Shrink(0).MinHeight(0).
-				BorderWidth(0, 1, 0, 0).BorderColor(p.Border).Children(func() {
+			tree.Children(func() {
 				a.artExplorer(c, p, s)
-				a.artExplorerHandle(c, p, s)
+				if !stacked {
+					a.artExplorerHandle(c, p, s, w, maxTreeWidth)
+				}
 			})
+			if treeOnly {
+				// 首次打开文件后，目录变矮，选中行仍需留在视野内。
+				if st.view.path != "" {
+					st.reveal = st.view.path
+					c.Invalidate()
+				}
+				return
+			}
 		}
 		ui.Column(c.Key("art-preview")).Grow(1).Shrink(1).MinWidth(0).MinHeight(0).Clip().Children(func() {
 			a.artPreview(c, p, s)
@@ -659,7 +710,7 @@ func (a *App) artFilesTab(c *ui.Context, p *theme.Palette, s *artState) {
 }
 
 // artExplorerHandle is the explorer's w-1 resize strip on its right edge.
-func (a *App) artExplorerHandle(c *ui.Context, p *theme.Palette, s *artState) {
+func (a *App) artExplorerHandle(c *ui.Context, p *theme.Palette, s *artState, visibleW, maxW float32) {
 	h := ui.Box(c.Key("art-explorer-resize")).Absolute().Top(0).Bottom(0).Right(-1.625).Width(3.25).
 		Cursor(ui.CursorResizeColumn)
 	if !s.explorerResizing {
@@ -668,11 +719,11 @@ func (a *App) artExplorerHandle(c *ui.Context, p *theme.Palette, s *artState) {
 	if dx, _, ok := h.Dragged(); ok {
 		if !s.explorerResizing {
 			s.explorerResizing = true
-			s.explorerStartW = s.explorerW
+			s.explorerStartW = visibleW
 		}
 		// Dragged is per frame: the start width carries the unclamped sum.
 		s.explorerStartW += dx
-		s.explorerW = max(float32(artExplorerMin), min(float32(artExplorerMax), s.explorerStartW))
+		s.explorerW = max(float32(artExplorerMin), min(maxW, s.explorerStartW))
 	}
 	if _, _, ended := h.DragEnded(); ended {
 		s.explorerResizing = false

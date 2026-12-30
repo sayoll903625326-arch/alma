@@ -26,7 +26,7 @@ func bpOnlyBlank(w *bpWs) bool { return len(w.tabs) == 1 && w.tabs[0].url == "" 
 // browsing the tree and the dock stays.
 func (a *App) artUserCloseFile(s *artState) {
 	a.artCloseFile(s)
-	if s.explorerCollapsed && s.open && s.tab == artTabFiles {
+	if s.files.view.path == "" && s.explorerCollapsed && s.open && s.tab == artTabFiles {
 		a.artSetOpen(false)
 	}
 }

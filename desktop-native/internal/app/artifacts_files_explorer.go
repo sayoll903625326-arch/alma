@@ -522,6 +522,7 @@ func (a *App) artPaste(s *artState, dir string) {
 	}, func() {
 		if cut {
 			st.clip.path, st.clip.cut = "", false
+			a.artMoveTabs(s, src, dst)
 		}
 		if dir != "" {
 			st.expanded[dir] = true
@@ -553,14 +554,7 @@ func (a *App) artFileDialogs(c *ui.Context, p *theme.Palette, s *artState) {
 				np = artJoin(path.Dir(old), name)
 				np = strings.TrimPrefix(np, "./")
 			}
-			if st.view.path == old {
-				a.artLoadFile(s, np, false)
-			} else if strings.HasPrefix(st.view.path, old+"/") {
-				a.artLoadFile(s, np+strings.TrimPrefix(st.view.path, old), false)
-			}
-			if st.selected == old {
-				st.selected = np
-			}
+			a.artMoveTabs(s, old, np)
 			if st.expanded[old] {
 				delete(st.expanded, old)
 				st.expanded[np] = true
@@ -661,9 +655,7 @@ func (a *App) artFileDialogs(c *ui.Context, p *theme.Palette, s *artState) {
 				a.artFileOp(s, func(ctx context.Context, c *api.Client, id string) error {
 					return c.ArtDeleteFile(ctx, id, target)
 				}, func() {
-					if st.view.path == target || strings.HasPrefix(st.view.path, target+"/") {
-						a.artCloseFile(s)
-					}
+					a.artDeleteTabs(s, target)
 					if st.clip.path == target {
 						st.clip.path = ""
 					}

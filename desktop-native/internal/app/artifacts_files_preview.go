@@ -41,6 +41,7 @@ func (a *App) artPreview(c *ui.Context, p *theme.Palette, s *artState) {
 		})
 		return
 	}
+	a.artFileTabs(c, p, s)
 	a.c1ArtStreamView(s) // c1_art_stream.go: the text being written
 	a.artPreviewHeader(c, p, s)
 	switch {
@@ -187,12 +188,12 @@ func (a *App) artPreviewHeader(c *ui.Context, p *theme.Palette, s *artState) {
 				a.mdoButton(c, p, st, btn) // i955_outline.go
 			}
 		}
-		if md && ready && s.wsID != "" && a.c1ArtEditable(v) {
+		if st.editing || md && ready && s.wsID != "" && a.c1ArtEditable(v) {
 			if st.editing {
 				if st.saveErr != "" {
 					ui.Text(c, st.saveErr).FontSize(11).TextColor(p.Destructive).MaxWidth(220).NoWrap().Ellipsis("…").Shrink(0)
 				}
-				cb := ui.ButtonBase(c.Key("pv-cancel")).Radius(radiusMd).Padding(1.625, 6.5).Shrink(0)
+				cb := ui.ButtonBase(c.Key("pv-cancel")).Radius(radiusMd).Padding(1.625, 6.5).Shrink(0).Disabled(st.saving)
 				cfg := p.MutedForeground
 				if cb.Hovered() {
 					cb.Background(rowHover(p))
@@ -325,18 +326,27 @@ func (a *App) artSaveDraft(s *artState) {
 	}
 	st.saving, st.saveErr = true, ""
 	c, id, pth, draft := s.cl(a), s.wsID, st.view.path, st.draft
+	st.saveSeq++
+	seq := st.saveSeq
 	go func() {
 		ctx, cancel := context.WithTimeout(artCtx(a), 30*time.Second)
 		defer cancel()
 		err := c.ArtSaveFile(ctx, id, pth, draft)
 		a.update(func() {
+			// 刷新预览会改变 view.seq，保存请求的生命周期与它独立。
+			if st.saveSeq != seq {
+				return
+			}
 			st.saving = false
+			if s.wsID != id || st.view.path != pth {
+				return
+			}
 			if err != nil {
 				st.saveErr = err.Error()
 				return
 			}
-			st.editing = false
-			if st.view.path == pth && st.view.content != nil {
+			st.editing = st.draft != draft
+			if st.view.content != nil {
 				cp := *st.view.content
 				cp.Content = draft
 				st.view.content = &cp
@@ -355,7 +365,7 @@ func (a *App) artEditor(c *ui.Context, p *theme.Palette, s *artState) {
 		case k.Key == ui.KeyS && (k.Mods == ui.Super || k.Mods == ui.Ctrl):
 			a.artSaveDraft(s)
 			return true
-		case k.Key == ui.KeyEscape && k.Mods == 0:
+		case k.Key == ui.KeyEscape && k.Mods == 0 && !st.saving:
 			st.editing, st.saveErr = false, ""
 			return true
 		}

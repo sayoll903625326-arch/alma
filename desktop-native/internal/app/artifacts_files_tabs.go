@@ -1,0 +1,183 @@
+package app
+
+import (
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/yetone/alma/desktop-native/internal/i18n"
+	"github.com/yetone/alma/desktop-native/internal/theme"
+)
+
+const artMaxFileTabs = 16
+
+// 标签只保留当前项目的相对路径。每次切换仍走原有读取流程，避免缓存过期内容。
+func (st *artFilesState) openTab(file string) {
+	if file == "" || c1ArtIsAbs(file) || c1ArtHasDotDot(file) || st.view.kind == artKindDir {
+		return
+	}
+	if !slices.Contains(st.tabs, file) {
+		if len(st.tabs) == artMaxFileTabs {
+			st.tabs = slices.Delete(st.tabs, 0, 1)
+		}
+		st.tabs = append(st.tabs, file)
+	}
+	st.revealTab = true
+}
+
+func (a *App) artSwitchTab(s *artState, file string) {
+	st := &s.files
+	if st.editing || st.saving {
+		return
+	}
+	a.artSelectFile(s, file)
+	if !s.explorerCollapsed {
+		a.artRevealPath(s, file)
+	}
+}
+
+// 关闭后台标签不触发文件读取。关闭当前标签优先显示右邻，其次左邻。
+func (a *App) artCloseTab(s *artState, file string) {
+	st := &s.files
+	if st.editing || st.saving {
+		return
+	}
+	i := slices.Index(st.tabs, file)
+	if i >= 0 {
+		st.tabs = slices.Delete(st.tabs, i, i+1)
+	}
+	if st.view.path != file {
+		return
+	}
+	if len(st.tabs) > 0 {
+		if i < 0 || i == len(st.tabs) {
+			i = len(st.tabs) - 1
+		}
+		a.artSwitchTab(s, st.tabs[i])
+		return
+	}
+	st.view = artFileView{seq: st.view.seq + 1}
+	st.selected, st.saveErr = "", ""
+	st.extClient = nil
+}
+
+func artUnder(file, dir string) bool {
+	return file == dir || strings.HasPrefix(file, dir+"/")
+}
+
+// 仅在工作区确认改名或移动成功后更新，避免将 src2 误认为 src 的子目录。
+func (a *App) artMoveTabs(s *artState, old, dst string) {
+	st := &s.files
+	moved := func(file string) string {
+		if artUnder(file, old) {
+			return dst + strings.TrimPrefix(file, old)
+		}
+		return file
+	}
+	seen := make(map[string]bool, len(st.tabs))
+	tabs := st.tabs[:0]
+	for _, file := range st.tabs {
+		next := moved(file)
+		if !seen[next] {
+			seen[next] = true
+			tabs = append(tabs, next)
+		}
+		if next != file {
+			if place, ok := st.places[file]; ok {
+				st.places[next] = place
+				delete(st.places, file)
+			}
+		}
+	}
+	st.tabs = tabs
+	st.selected = moved(st.selected)
+	if next := moved(st.view.path); next != st.view.path {
+		// 保留当前滚动位置，但文件类型可能已变，必须丢弃旧内容和解码结果。
+		st.view = artFileView{path: next, seq: st.view.seq}
+		a.artLoadFile(s, next, false)
+		st.revealTab = true
+	}
+}
+
+func (a *App) artDeleteTabs(s *artState, target string) {
+	st := &s.files
+	st.tabs = slices.DeleteFunc(st.tabs, func(file string) bool { return artUnder(file, target) })
+	if artUnder(st.view.path, target) {
+		st.saveSeq++
+		st.editing, st.saving = false, false
+		a.artCloseFile(s)
+	}
+}
+
+// 同名时补上所在目录，悬停和辅助功能始终提供完整路径。
+func artTabLabel(counts map[string]int, file string) string {
+	base := path.Base(file)
+	if counts[base] > 1 {
+		return base + " · " + path.Dir(file)
+	}
+	return base
+}
+
+func (a *App) artFileTabs(c *ui.Context, p *theme.Palette, s *artState) {
+	st := &s.files
+	if len(st.tabs) == 0 || len(st.tabs) == 1 && st.tabs[0] == st.view.path {
+		return
+	}
+	var open, closeFile string
+	counts := make(map[string]int, len(st.tabs))
+	for _, file := range st.tabs {
+		counts[path.Base(file)]++
+	}
+	disabled := st.editing || st.saving
+	ui.ScrollHorizontal(c.Key("art-file-tabs")).FillWidth().MinWidth(0).Height(30).Shrink(0).
+		AlignItems(ui.Center).Background(p.Muted.Alpha(.25)).BorderWidth(0, 0, 1, 0).BorderColor(p.Border).
+		Children(func() {
+			for _, file := range st.tabs {
+				active := file == st.view.path
+				tab := ui.Row(c.Key("art-file-tab:"+file)).Height(29).MaxWidth(190).Shrink(0).
+					Padding(0, 4, 0, 8).Gap(4).AlignItems(ui.Center).BorderWidth(0, 1, 0, 0).BorderColor(p.Border)
+				fg := p.MutedForeground
+				if active {
+					tab.Background(p.Background)
+					fg = p.Foreground
+					if st.revealTab {
+						tab.ScrollIntoView()
+						st.revealTab = false
+					}
+				} else if tab.Hovered() {
+					tab.Background(rowHover(p))
+					fg = p.Foreground
+				}
+				tab.Children(func() {
+					if active {
+						ui.Box(c).Absolute().Left(0).Right(0).Top(0).Height(2).Background(p.Primary)
+					}
+					b := ui.ButtonBase(c.Key("open")).Height(28).MinWidth(0).Shrink(1).Gap(5).AlignItems(ui.Center).
+						Label(file).Tooltip(file).Disabled(disabled)
+					b.Children(func() {
+						ui.Icon(c, artFileIcon(path.Base(file))).Size(13, 13).Shrink(0).TextColor(fg)
+						ui.Text(c, artTabLabel(counts, file)).FontSize(textXs).LineHeight(lhXs).TextColor(fg).
+							SingleLine().Shrink(1).MinWidth(0).Ellipsis("…")
+					})
+					if b.Clicked() {
+						open = file
+					}
+					x := artFIBtn{size: 17, radius: radiusXs, icon: 11, fg: p.MutedForeground, hoverFg: p.Foreground, disabled: disabled}
+					if x.build(c.Key("close"), p, artFIX, i18n.T("artifactsUi.closeTab", "Close tab")+" · "+file).Clicked() || b.MiddleClicked() {
+						closeFile = file
+					}
+				})
+			}
+		})
+	// 先完成这一帧的遍历，再改动标签切片。
+	if closeFile != "" {
+		if closeFile == st.view.path {
+			a.artUserCloseFile(s)
+		} else {
+			a.artCloseTab(s, closeFile)
+		}
+	} else if open != "" {
+		a.artSwitchTab(s, open)
+	}
+}
