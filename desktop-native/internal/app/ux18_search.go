@@ -102,10 +102,16 @@ func (a *App) ux18SearchRoot() (root, name, why string) {
 	defer pathsPatient()() // slow_paths.go
 	id, _ := a.palWorkspace()
 	if id == "" {
+		if art := a.artS(); art != nil && art.wsPath != "" && !a.artWorkspaceIsRemote(art) && edIsLocal(art.wsPath) {
+			return art.wsPath, filepath.Base(art.wsPath), ""
+		}
 		return "", "", i18n.T("projectSearch.noWorkspace", "This chat has no workspace to search")
 	}
 	ws := a.cmpWsFind(id)
 	if ws == nil {
+		if art := a.artS(); art != nil && art.wsPath != "" && !a.artWorkspaceIsRemote(art) && edIsLocal(art.wsPath) {
+			return art.wsPath, filepath.Base(art.wsPath), ""
+		}
 		a.cmpWsLoad(false, func() {
 			if a.ps.open && a.ps.root == "" {
 				a.ps.root, a.ps.name, a.ps.unavailable = a.ux18SearchRoot()
@@ -350,7 +356,12 @@ func (a *App) ux18OpenMatch(m psMatch) {
 	a.ux18CloseSearch()
 	a.artOpenFile(m.path)
 	st := &a.artS().files
-	st.gotoPath, st.gotoLine = st.pending, m.line
+	target := st.pending
+	if target == "" {
+		target = m.path
+	}
+	st.gotoPath, st.gotoLine = target, m.line
+	st.edFocusPath = target
 }
 
 // projectSearch is the dialog.

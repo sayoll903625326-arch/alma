@@ -135,6 +135,9 @@ func (a *App) stashKeyLabel() string {
 // stashShortcut handles the stash binding for the composer of key, once
 // per press however many composers draw.
 func (a *App) stashShortcut(c *ui.Context, key string, text *string) {
+	if a.artCodeEditorFocused() {
+		return
+	}
 	if !a.palKey(c, "stashPrompt") || a.stash.keyedAt.Equal(c.Now()) {
 		return
 	}

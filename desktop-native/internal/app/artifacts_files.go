@@ -77,6 +77,7 @@ type artFilesState struct {
 	docs      map[string]*artCodeDoc
 
 	edFocusPath    string
+	inEditor       bool
 	editorBounds   ui.Rect
 	edTheme        *editor.Theme
 	edThemeDark    bool
@@ -199,6 +200,7 @@ func (st *artFilesState) leave(a *App, s *artState) {
 	st.docs = nil
 	st.closeConfirmOpen, st.closeConfirmPath = false, ""
 	st.edFocusPath = ""
+	st.inEditor = false
 	if st.pending == "" {
 		st.extClient = nil
 	}
@@ -229,7 +231,7 @@ func (st *artFilesState) fileChanged(a *App, s *artState, path, event string) {
 			a.artLoadFile(s, open, false)
 		} else if d := st.doc(path); d != nil && !d.saving && s.cl(a) != nil && s.wsID != "" {
 			// 后台标签在磁盘上被改动时，静默刷新缓存或标记冲突，不覆盖未保存草稿。
-			cl, wsID := s.cl(a), s.wsID
+			cl, wsID, fromAI := s.cl(a), s.wsID, a.artLikelyFromAI(path)
 			go func() {
 				ctx, cancel := context.WithTimeout(artCtx(a), 15*time.Second)
 				defer cancel()
@@ -241,7 +243,7 @@ func (st *artFilesState) fileChanged(a *App, s *artState, path, event string) {
 					if s.wsID != wsID {
 						return
 					}
-					a.artSyncDocFromDisk(s, path, fc.Content)
+					a.artSyncDocFromDisk(s, path, fc.Content, fromAI)
 				})
 			}()
 		}
@@ -489,6 +491,7 @@ func (a *App) artLoadFile(s *artState, path string, unlimited bool) {
 		if v.unlimited {
 			max = 0
 		}
+		fromAI := a.artLikelyFromAI(path)
 		go func() {
 			ctx, cancel := context.WithTimeout(artCtx(a), 30*time.Second)
 			defer cancel()
@@ -512,7 +515,7 @@ func (a *App) artLoadFile(s *artState, path string, unlimited bool) {
 					return
 				}
 				if !fc.TooLarge && !fc.Truncated {
-					a.artSyncDocFromDisk(s, path, fc.Content)
+					a.artSyncDocFromDisk(s, path, fc.Content, fromAI)
 				}
 				if d := st.doc(path); d != nil && d.dirty() {
 					txt := d.text()
@@ -664,8 +667,10 @@ func (a *App) artOpenPending(s *artState) {
 	st.pending = ""
 	// may climb out of it ("../../x.md"), which the workspace route refuses.
 	p := c1ArtDockPath(raw, s.wsPath)
-	if st.gotoLine > 0 && st.gotoPath == raw {
+	hasGoto := st.gotoLine > 0 && (st.gotoPath == raw || st.gotoPath == p)
+	if hasGoto {
 		st.gotoPath = p
+		st.edFocusPath = p
 	}
 	a.artRevealPath(s, p)
 	if n := artFindNode(st.tree, p); n != nil && n.Type == "directory" {
@@ -682,11 +687,17 @@ func (a *App) artOpenPending(s *artState) {
 		// watcher, and after the AI changed it and took the change back
 		// its link still showed the version first read (Discord: 南京最清纯).
 		st.selected = p
+		if hasGoto && (artIsMarkdown(p) || artIsDelimited(p)) {
+			st.mdCode = true
+		}
 		a.artLoadFile(s, p, false)
 		st.openTab(p)
 		return
 	}
 	a.artSelectFile(s, p)
+	if hasGoto && (artIsMarkdown(p) || artIsDelimited(p)) {
+		st.mdCode = true
+	}
 }
 
 // artFilesTab is the tab: the explorer (or nothing, collapsed), its
@@ -752,9 +763,11 @@ func (a *App) artFilesTab(c *ui.Context, p *theme.Palette, s *artState) {
 				return
 			}
 		}
-		ui.Column(c.Key("art-preview")).Grow(1).Shrink(1).MinWidth(0).MinHeight(0).Clip().Children(func() {
+		pv := ui.Column(c.Key("art-preview")).Grow(1).Shrink(1).MinWidth(0).MinHeight(0).Clip()
+		pv.Children(func() {
 			a.artPreview(c, p, s)
 		})
+		st.inEditor = pv.FocusWithin()
 	})
 	a.artFileDialogs(c, p, s)
 }

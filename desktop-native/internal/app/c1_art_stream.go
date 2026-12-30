@@ -427,6 +427,22 @@ func (a *App) c1ArtStreamView(s *artState) {
 	st := &a.c1Art().stream
 	v := &s.files.view
 	f := a.c1ArtStreamFileAt(v.path)
+	if d := s.files.doc(v.path); d != nil && d.dirty() {
+		// 用户有未保存修改时绝不覆盖草稿：流式写入中提示正在修改，写入完成后重载磁盘比对并弹出 AI 冲突提示。
+		if f != nil {
+			d.aiWriting = true
+			d.byAI = true
+			st.viewPath, st.viewVer = v.path, f.ver
+			return
+		}
+		if d.aiWriting || st.viewPath == v.path {
+			d.aiWriting = false
+			d.byAI = true
+			st.viewPath, st.viewVer = "", 0
+			a.artLoadFile(s, v.path, false)
+		}
+		return
+	}
 	if f == nil {
 		if st.viewPath != "" {
 			if st.viewPath == v.path {

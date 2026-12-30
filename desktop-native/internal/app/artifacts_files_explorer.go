@@ -66,6 +66,11 @@ func (a *App) artExplorer(c *ui.Context, p *theme.Palette, s *artState) {
 		ui.Spacer(c)
 		ui.Row(c).Gap(1.625).AlignItems(ui.Center).Children(func() {
 			btn := artFIBtn{size: 19.5, radius: radiusMd, icon: 9.75, fg: p.Foreground}
+			ps := btn
+			ps.active = a.ps.open
+			if ps.build(c.Key("ex-project-search"), p, luTextSearch, artEditorT("projectSearch.titleWithKey", "项目全局搜索 (⌘⇧F)", "Search in project (⌘⇧F)")).Clicked() {
+				a.ux18ToggleSearch()
+			}
 			f := btn
 			f.active = st.filterOpen
 			if f.build(c.Key("ex-filter"), p, artFISearch, i18n.T("fileExplorer.filter", "Filter files")).Clicked() {

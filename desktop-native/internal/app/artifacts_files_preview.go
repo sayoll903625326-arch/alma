@@ -43,6 +43,26 @@ func (a *App) artPreview(c *ui.Context, p *theme.Palette, s *artState) {
 	}
 	a.artFileTabs(c, p, s)
 	a.c1ArtStreamView(s) // c1_art_stream.go: the text being written
+	// 焦点在代码编辑器区域内时，统一接管保存、查找替换、行号跳转和关闭标签快捷键。
+	if st.inEditor && a.artUseCodeEditor(s, v) && !st.editing && (!(artIsMarkdown(v.path) || artIsDelimited(v.path)) || st.mdCode) {
+		if d := st.doc(v.path); d != nil {
+			switch {
+			case c.Shortcut(ui.Cmd, ui.KeyS):
+				a.artSaveDoc(s, v.path, false)
+			case c.Shortcut(ui.Cmd, ui.KeyF):
+				d.showDiff = false
+				d.ed.Run(editor.Find)
+			case c.Shortcut(ui.Cmd|ui.Alt, ui.KeyF), c.Shortcut(ui.Cmd|ui.Shift, ui.KeyH):
+				d.showDiff = false
+				d.ed.Run(editor.FindReplace)
+			case c.Shortcut(ui.Ctrl, ui.KeyG):
+				d.showDiff = false
+				d.ed.Run(editor.GoToLine)
+			case c.Shortcut(ui.Cmd, ui.KeyW):
+				a.artUserCloseFile(s)
+			}
+		}
+	}
 	a.artPreviewHeader(c, p, s)
 	switch {
 	case v.missing:
@@ -237,8 +257,25 @@ func (a *App) artPreviewHeader(c *ui.Context, p *theme.Palette, s *artState) {
 				}
 			}
 			if d != nil {
-				if btn.build(c.Key("pv-find"), p, artFISearch, artEditorT("artifactsUi.findInFile", "在文件中查找 (Cmd/Ctrl+F)", "Find in file (Cmd/Ctrl+F)")).Clicked() {
+				if btn.build(c.Key("pv-find"), p, artFISearch, artEditorT("artifactsUi.findInFile", "查找与替换 (⌘F)", "Find & Replace (Cmd/Ctrl+F)")).Clicked() {
+					d.showDiff = false
 					d.ed.Run(editor.Find)
+				}
+				folded := len(d.ed.Folded()) > 0
+				fIcon := artFIFoldCode
+				fTip := artEditorT("artifactsUi.foldAllTip", "全部折叠代码块", "Fold all code blocks")
+				if folded {
+					fIcon = artFIUnfoldCode
+					fTip = artEditorT("artifactsUi.unfoldAllTip", "全部展开代码块", "Unfold all code blocks")
+				}
+				fb := btn
+				fb.active = folded
+				if fb.build(c.Key("pv-fold"), p, fIcon, fTip).Clicked() {
+					if folded {
+						d.ed.Run(editor.UnfoldAll)
+					} else {
+						d.ed.Run(editor.FoldAll)
+					}
 				}
 			}
 		} else if st.editing || md && ready && s.wsID != "" && a.c1ArtEditable(v) {

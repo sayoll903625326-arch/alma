@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/yetone/alma/desktop-native/internal/api"
 	"github.com/yetone/alma/desktop-native/internal/i18n"
@@ -69,6 +70,7 @@ func TestArtFilesBrowserShot(t *testing.T) {
 	}{
 		{"wide", 980, 620, theme.Light()},
 		{"narrow", 420, 680, theme.Dark()},
+		{"conflict_diff", 980, 620, theme.Dark()},
 	} {
 		t.Run(view.name, func(t *testing.T) {
 			a := New()
@@ -89,9 +91,18 @@ func TestArtFilesBrowserShot(t *testing.T) {
 			tt.SetScale(2)
 			tt.Frame()
 			st.codeScroll.Y = float32(line-1) * artCodeRow
-			if view.name == "wide" {
+			switch view.name {
+			case "wide":
 				if d := st.doc(appDir + file); d != nil {
 					d.ed.Insert("// 编辑中的示例代码\n")
+					d.ed.Run(editor.FindReplace)
+					d.ed.Find("artState")
+				}
+			case "conflict_diff":
+				if d := st.doc(appDir + file); d != nil {
+					d.ed.Insert("// 我的本地修改\n")
+					a.artSyncDocFromDisk(s, appDir+file, "// AI 刚刚更新了头部注释\n"+string(src), true)
+					d.showDiff = true
 				}
 			}
 			for range 4 {

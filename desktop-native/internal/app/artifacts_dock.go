@@ -195,6 +195,7 @@ func (a *App) artSaveWidth(w float32) {
 func (a *App) artDock(c *ui.Context, p *theme.Palette) {
 	s := a.artS()
 	a.f6.inDock = false
+	s.files.inEditor = false
 	a.artSyncWidth()
 	a.artThreadSwitch()
 	a.artHealBinding()

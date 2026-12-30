@@ -5,12 +5,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/yetone/alma/desktop-native/internal/api"
 	"github.com/yetone/alma/desktop-native/internal/theme"
@@ -28,13 +30,13 @@ func TestArtCodeEditorDirectEditAndMultiTabDrafts(t *testing.T) {
 		{Name: "empty.ts", Path: "empty.ts", Type: "file"},
 	}
 
-	// 打开代码文件直接进入编辑器，不需先点编辑按钮
+	// 打开代码文件直接进入编辑器，不需先点编辑按钮；即使只有 1 个标签也应展示标签栏
 	st.view = artFileView{
 		path:    "main.go",
 		kind:    artKindText,
-		content: &api.ArtFileContent{Path: "main.go", Content: "package main\n\nfunc main() {}\n"},
+		content: &api.ArtFileContent{Path: "main.go", Content: "package main\n\nfunc main() {\n\tprintln(\"hi\")\n}\n"},
 	}
-	st.tabs = []string{"main.go", "empty.ts"}
+	st.tabs = []string{"main.go"}
 	st.selected = "main.go"
 
 	tt := ui.NewTester(func(c *ui.Context) {
@@ -58,17 +60,46 @@ func TestArtCodeEditorDirectEditAndMultiTabDrafts(t *testing.T) {
 		t.Fatalf("expected Go language, got %v", dMain.buf.Language())
 	}
 
+	// 代码折叠：FoldAll / UnfoldAll 正常工作
+	dMain.ed.Run(editor.FoldAll)
+	frames()
+	if len(dMain.ed.Folded()) == 0 {
+		t.Fatal("expected Go function block to fold with FoldAll")
+	}
+	dMain.ed.Run(editor.UnfoldAll)
+	frames()
+	if len(dMain.ed.Folded()) != 0 {
+		t.Fatalf("expected UnfoldAll to clear folds, got %v", dMain.ed.Folded())
+	}
+
+	// 文件内查找与替换浮层
+	dMain.ed.Run(editor.FindReplace)
+	frames()
+	if !tt.HasText("Replace All") && !tt.HasText("全部替换") {
+		t.Fatalf("expected find/replace bar to render, texts=%v", tt.Texts())
+	}
+
+	// 行号跳转浮层（点击底部 Ln/Col 按钮触发）
+	dMain.ed.Run(editor.GoToLine)
+	frames()
+	dMain.ed.GoTo(editor.Pos{Line: 3, Col: 1})
+	frames()
+	if got := dMain.ed.CursorPos(); got.Line != 3 {
+		t.Fatalf("expected cursor on line 3, got %+v", got)
+	}
+
 	// 直接修改 main.go 缓冲但不保存
 	dMain.ed.Insert("// edited\n")
 	frames()
 	if !st.isDirty("main.go") {
 		t.Fatal("main.go should be marked dirty after direct edit")
 	}
-	if !tt.HasText("Save") || !tt.HasText("Revert") {
-		t.Fatalf("expected Save and Revert buttons in header, texts=%v", tt.Texts())
+	if !tt.HasText("Save") && !tt.HasText("保存") {
+		t.Fatalf("expected Save button in header, texts=%v", tt.Texts())
 	}
 
 	// 切换到新建的空文件 empty.ts：空文件也应直接进入编辑器而不是空白占位
+	st.tabs = append(st.tabs, "empty.ts")
 	st.view = artFileView{
 		path:    "empty.ts",
 		kind:    artKindText,
@@ -87,13 +118,13 @@ func TestArtCodeEditorDirectEditAndMultiTabDrafts(t *testing.T) {
 	if !st.isDirty("main.go") || !st.isDirty("empty.ts") {
 		t.Fatalf("expected both tabs to remain dirty: main=%v empty=%v", st.isDirty("main.go"), st.isDirty("empty.ts"))
 	}
-	if !strings.HasPrefix(dMain.text(), "// edited\n") || dEmpty.text() != "export const x = 1\n" {
+	if !strings.Contains(dMain.text(), "// edited\n") || dEmpty.text() != "export const x = 1\n" {
 		t.Fatalf("draft content mismatch: main=%q empty=%q", dMain.text(), dEmpty.text())
 	}
 
-	// 切回 main.go（通过 artSelectFile，模拟点击标签）：不应丢失草稿，且立即呈现草稿内容
+	// 切回 main.go：不应丢失草稿，且立即呈现草稿内容
 	a.artSelectFile(s, "main.go")
-	if st.view.path != "main.go" || st.view.content == nil || !strings.HasPrefix(st.view.content.Content, "// edited\n") {
+	if st.view.path != "main.go" || st.view.content == nil || !strings.Contains(st.view.content.Content, "// edited\n") {
 		t.Fatalf("switching back lost unsaved draft: path=%q content=%v", st.view.path, st.view.content)
 	}
 }
@@ -176,46 +207,85 @@ func TestArtCodeEditorSaveCRLFAndConcurrentEdit(t *testing.T) {
 	}
 }
 
-func TestArtCodeEditorCloseConfirmAndExternalChange(t *testing.T) {
+func TestArtCodeEditorAIConflictDiffAndTabBatchClose(t *testing.T) {
 	a, _ := liveApp()
 	defer a.cancel()
-	s := &artState{wsID: "ws1"}
+	s := a.artS()
+	s.open, s.tab, s.wsID = true, artTabFiles, "ws1"
 	st := &s.files
-	st.tabs = []string{"a.go", "b.go"}
-	st.view = artFileView{path: "a.go", kind: artKindText, content: &api.ArtFileContent{Path: "a.go", Content: "v1"}}
-	d := a.artEnsureDoc(s, "a.go", "v1")
-	d.ed.Insert("local ")
+	st.loaded, st.wrapLoaded = true, true
+	st.tabs = []string{"a.go", "b.go", "c.go"}
+	st.view = artFileView{path: "a.go", kind: artKindText, content: &api.ArtFileContent{Path: "a.go", Content: "package a\n\nvar x = 1\n"}}
+	d := a.artEnsureDoc(s, "a.go", "package a\n\nvar x = 1\n")
+	d.ed.Insert("// user edit\n")
 
-	// 磁盘发生外部变更时，不应覆盖未保存草稿，而是标记 external
-	a.artSyncDocFromDisk(s, "a.go", "disk-v2")
-	if !d.external || !d.dirty() || d.text() != "local v1" || d.disk != "disk-v2" {
-		t.Fatalf("external change broke draft: ext=%v dirty=%v text=%q disk=%q", d.external, d.dirty(), d.text(), d.disk)
+	// 模拟 AI 修改同一文件：不应覆盖用户草稿，且标记 byAI + external
+	a.artSyncDocFromDisk(s, "a.go", "package a\n\nvar x = 42 // ai\n", true)
+	if !d.external || !d.byAI || !d.dirty() || !strings.HasPrefix(d.text(), "// user edit\n") || !strings.Contains(d.disk, "42") {
+		t.Fatalf("AI conflict state invalid: ext=%v byAI=%v dirty=%v text=%q disk=%q", d.external, d.byAI, d.dirty(), d.text(), d.disk)
 	}
 
-	// 关闭脏标签应弹出确认框，不直接关闭
-	a.artCloseTab(s, "a.go")
-	if !st.closeConfirmOpen || st.closeConfirmPath != "a.go" || len(st.tabs) != 2 {
-		t.Fatalf("expected close confirmation for dirty tab: open=%v path=%q tabs=%v", st.closeConfirmOpen, st.closeConfirmPath, st.tabs)
+	// 渲染冲突条并切换到原生 Diff 对比视图
+	d.showDiff = true
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(theme.Light().Background).Children(func() {
+			a.artFilesTab(c, theme.Light(), s)
+		})
+	}, 960, 620)
+	for range 3 {
+		tt.Advance(50 * time.Millisecond)
+		tt.Frame()
+	}
+	if d.diff.Old == nil || d.diff.New != d.buf || !d.diff.Editable {
+		t.Fatalf("conflict diff viewer not bound to live buffer: old=%v new=%v editable=%v", d.diff.Old, d.diff.New, d.diff.Editable)
 	}
 
-	// 还原后切回磁盘最新内容并清除脏标记
+	// 批量关闭右侧标签（b.go 和 c.go 都是干净的）
+	a.artCloseRightTabs(s, "a.go")
+	if !slices.Equal(st.tabs, []string{"a.go"}) {
+		t.Fatalf("expected right clean tabs closed, got %v", st.tabs)
+	}
+
+	// 全部关闭遇到脏标签 a.go 时应触发确认弹窗，不丢失草稿
+	a.artCloseAllTabs(s)
+	if !st.closeConfirmOpen || st.closeConfirmPath != "a.go" || len(st.tabs) != 1 {
+		t.Fatalf("expected close confirm for dirty tab, open=%v path=%q tabs=%v", st.closeConfirmOpen, st.closeConfirmPath, st.tabs)
+	}
+
+	// 还原为 AI 新版后，脏标记、冲突和 Diff 状态全部清除
 	a.artRevertDoc(s, "a.go")
-	if d.dirty() || d.external || d.text() != "disk-v2" {
-		t.Fatalf("revert failed: dirty=%v ext=%v text=%q", d.dirty(), d.external, d.text())
+	if d.dirty() || d.external || d.byAI || d.showDiff || !strings.Contains(d.text(), "42") {
+		t.Fatalf("revert to AI version failed: dirty=%v ext=%v byAI=%v diff=%v text=%q", d.dirty(), d.external, d.byAI, d.showDiff, d.text())
 	}
 
 	// 干净标签可以直接关闭
 	a.artCloseTab(s, "a.go")
-	if st.closeConfirmOpen || len(st.tabs) != 1 || st.tabs[0] != "b.go" || st.doc("a.go") != nil {
+	if st.closeConfirmOpen || len(st.tabs) != 0 || st.doc("a.go") != nil {
 		t.Fatalf("clean close failed: confirm=%v tabs=%v doc=%v", st.closeConfirmOpen, st.tabs, st.doc("a.go"))
 	}
 }
 
-func TestArtCodeEditorProtectionAndRename(t *testing.T) {
+func TestArtCodeEditorGlobalShortcutIsolationAndRename(t *testing.T) {
 	a, _ := liveApp()
 	defer a.cancel()
-	s := &artState{wsID: "ws1"}
+	s := a.artS()
+	s.open, s.tab, s.wsID = true, artTabFiles, "ws1"
 	st := &s.files
+	st.view = artFileView{path: "main.go", kind: artKindText, content: &api.ArtFileContent{Path: "main.go", Content: "package main\n"}}
+	st.inEditor = true
+	if !a.artCodeEditorFocused() {
+		t.Fatal("expected artCodeEditorFocused=true when code editor panel holds focus")
+	}
+	// 切到 Markdown 预览态（非代码侧）时不拦截全局快捷键
+	st.view = artFileView{path: "README.md", kind: artKindText, content: &api.ArtFileContent{Path: "README.md", Content: "# Hi\n"}}
+	st.mdCode = false
+	if a.artCodeEditorFocused() {
+		t.Fatal("markdown preview mode should not claim code editor shortcuts")
+	}
+	st.mdCode = true
+	if !a.artCodeEditorFocused() {
+		t.Fatal("markdown code mode should claim code editor shortcuts")
+	}
 
 	// 截断大文件和工作区外文件不能直接进入可写编辑器
 	trunc := &artFileView{path: "big.log", kind: artKindText, content: &api.ArtFileContent{Content: "abc", Truncated: true}}
@@ -237,12 +307,15 @@ func TestArtCodeEditorProtectionAndRename(t *testing.T) {
 		t.Fatalf("rename did not move dirty doc: old=%v new=%v", st.doc("old/a.txt"), st.doc("new/a.txt"))
 	}
 
-	// 验证平台保存快捷键判断
+	// 验证平台快捷键判断
 	mods := ui.Ctrl
 	if runtime.GOOS == "darwin" {
 		mods = ui.Super
 	}
 	if !artSaveShortcut(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyS, Mods: mods}) {
 		t.Fatal("expected platform save shortcut to match")
+	}
+	if !artCloseTabShortcut(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyW, Mods: mods}) {
+		t.Fatal("expected platform close-tab shortcut to match")
 	}
 }

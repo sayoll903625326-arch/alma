@@ -87,6 +87,63 @@ func (a *App) artForceCloseTab(s *artState, file string) {
 	st.extClient = nil
 }
 
+// artCloseOtherTabs 关闭除 keep 之外的其他标签；保留的脏标签先逐一提示。
+func (a *App) artCloseOtherTabs(s *artState, keep string) {
+	st := &s.files
+	if st.editing || st.saving {
+		return
+	}
+	var targets []string
+	for _, f := range st.tabs {
+		if f != keep {
+			targets = append(targets, f)
+		}
+	}
+	a.artCloseTabBatch(s, targets)
+}
+
+// artCloseRightTabs 关闭 file 右侧的所有标签。
+func (a *App) artCloseRightTabs(s *artState, file string) {
+	st := &s.files
+	if st.editing || st.saving {
+		return
+	}
+	idx := slices.Index(st.tabs, file)
+	if idx < 0 || idx+1 >= len(st.tabs) {
+		return
+	}
+	targets := append([]string(nil), st.tabs[idx+1:]...)
+	a.artCloseTabBatch(s, targets)
+}
+
+// artCloseAllTabs 关闭全部标签页。
+func (a *App) artCloseAllTabs(s *artState) {
+	st := &s.files
+	if st.editing || st.saving {
+		return
+	}
+	targets := append([]string(nil), st.tabs...)
+	a.artCloseTabBatch(s, targets)
+}
+
+func (a *App) artCloseTabBatch(s *artState, targets []string) {
+	st := &s.files
+	firstDirty := ""
+	for _, f := range targets {
+		if st.isDirty(f) {
+			if firstDirty == "" {
+				firstDirty = f
+			}
+			continue
+		}
+		a.artForceCloseTab(s, f)
+	}
+	if firstDirty != "" {
+		st.closeConfirmOpen = true
+		st.closeConfirmPath = firstDirty
+	}
+}
+
 func artUnder(file, dir string) bool {
 	return file == dir || strings.HasPrefix(file, dir+"/")
 }
@@ -168,10 +225,11 @@ func artTabLabel(counts map[string]int, file string) string {
 
 func (a *App) artFileTabs(c *ui.Context, p *theme.Palette, s *artState) {
 	st := &s.files
-	if len(st.tabs) == 0 || len(st.tabs) == 1 && st.tabs[0] == st.view.path {
+	if len(st.tabs) == 0 {
 		return
 	}
-	var open, closeFile string
+	var open, closeFile, closeOthers, closeRight string
+	closeAll := false
 	counts := make(map[string]int, len(st.tabs))
 	for _, file := range st.tabs {
 		counts[path.Base(file)]++
@@ -180,7 +238,7 @@ func (a *App) artFileTabs(c *ui.Context, p *theme.Palette, s *artState) {
 	ui.ScrollHorizontal(c.Key("art-file-tabs")).FillWidth().MinWidth(0).Height(30).Shrink(0).
 		AlignItems(ui.Center).Background(p.Muted.Alpha(.25)).BorderWidth(0, 0, 1, 0).BorderColor(p.Border).
 		Children(func() {
-			for _, file := range st.tabs {
+			for idx, file := range st.tabs {
 				active := file == st.view.path
 				tab := ui.Row(c.Key("art-file-tab:"+file)).Height(29).MaxWidth(190).Shrink(0).
 					Padding(0, 4, 0, 8).Gap(4).AlignItems(ui.Center).BorderWidth(0, 1, 0, 0).BorderColor(p.Border)
@@ -196,6 +254,27 @@ func (a *App) artFileTabs(c *ui.Context, p *theme.Palette, s *artState) {
 					tab.Background(rowHover(p))
 					fg = p.Foreground
 				}
+				fPath := file
+				hasRight := idx+1 < len(st.tabs)
+				hasOthers := len(st.tabs) > 1
+				tab.ContextMenu(func(m *ui.Menu) {
+					if m.Item(artEditorT("artifactsUi.closeTab", "关闭", "Close")).Disabled(disabled).Chosen() {
+						closeFile = fPath
+					}
+					if m.Item(artEditorT("artifactsUi.closeOtherTabs", "关闭其他标签页", "Close Others")).Disabled(disabled || !hasOthers).Chosen() {
+						closeOthers = fPath
+					}
+					if m.Item(artEditorT("artifactsUi.closeRightTabs", "关闭右侧标签页", "Close to the Right")).Disabled(disabled || !hasRight).Chosen() {
+						closeRight = fPath
+					}
+					if m.Item(artEditorT("artifactsUi.closeAllTabs", "全部关闭", "Close All")).Disabled(disabled).Chosen() {
+						closeAll = true
+					}
+					m.Separator()
+					if m.Item(artEditorT("fileExplorer.contextMenu.copyRelativePath", "复制相对路径", "Copy Relative Path")).Chosen() {
+						c.WriteClipboard(fPath)
+					}
+				})
 				tab.Children(func() {
 					if active {
 						ui.Box(c).Absolute().Left(0).Right(0).Top(0).Height(2).Background(p.Primary)
@@ -232,13 +311,20 @@ func (a *App) artFileTabs(c *ui.Context, p *theme.Palette, s *artState) {
 			}
 		})
 	// 先完成这一帧的遍历，再改动标签切片。
-	if closeFile != "" {
+	switch {
+	case closeAll:
+		a.artCloseAllTabs(s)
+	case closeOthers != "":
+		a.artCloseOtherTabs(s, closeOthers)
+	case closeRight != "":
+		a.artCloseRightTabs(s, closeRight)
+	case closeFile != "":
 		if closeFile == st.view.path {
 			a.artUserCloseFile(s)
 		} else {
 			a.artCloseTab(s, closeFile)
 		}
-	} else if open != "" {
+	case open != "":
 		a.artSwitchTab(s, open)
 	}
 }

@@ -96,13 +96,13 @@ func (a *App) ux15Shortcuts(c *ui.Context) {
 	if !a.pal.open && a.palKey(c, "toggleArtifacts") {
 		a.ux17DockToggle() // ux17_dock.go
 	}
-	if !a.pal.open && a.palKey(c, "toggleDockFill") {
+	if !a.pal.open && !a.artCodeEditorFocused() && a.palKey(c, "toggleDockFill") {
 		a.ux17DockFill() // ux17_dock.go
 	}
 	if !a.pal.open && a.palKey(c, "toggleTerminal") {
 		a.ux17DockTab(artTabTerminal)
 	}
-	if !a.pal.open && a.palKey(c, "toggleDiff") {
+	if !a.pal.open && !a.artCodeEditorTextFocused() && a.palKey(c, "toggleDiff") {
 		a.ux17DockTab(artTabDiff)
 	}
 	if !a.pal.open && a.palKey(c, "togglePreview") {
@@ -159,7 +159,7 @@ func (a *App) ux15Shortcuts(c *ui.Context) {
 		if c.Shortcut(ui.Cmd, ui.KeyL) {
 			bs.addrFocus = true // bp_view.go
 		}
-	} else if !a.pal.open && a.palKey(c, "focusInput") {
+	} else if !a.pal.open && !a.artCodeEditorTextFocused() && a.palKey(c, "focusInput") {
 		a.chatComposerFocus()
 	}
 	if !a.pal.open && a.current != "" && a.palKey(c, "previousTurn") {
