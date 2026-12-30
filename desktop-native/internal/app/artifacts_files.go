@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 
 	"github.com/yetone/alma/desktop-native/internal/api"
@@ -63,13 +64,25 @@ type artFilesState struct {
 	mkdirDir   string
 	mkdirVal   string
 	mkdirPres  presence
-	delOpen    bool
-	delPath    string
-	delPres    presence
+	delOpen          bool
+	delPath          string
+	delPres          presence
+	closeConfirmOpen bool
+	closeConfirmPath string
+	closeConfirmPres presence
 
 	view      artFileView
 	tabs      []string
 	revealTab bool
+	docs      map[string]*artCodeDoc
+
+	edFocusPath    string
+	editorBounds   ui.Rect
+	edTheme        *editor.Theme
+	edThemeDark    bool
+	edThemeGen     int
+	edThemeBg      ui.Color
+	edThemePrimary ui.Color
 
 	wrap       bool
 	wrapLoaded bool
@@ -183,6 +196,9 @@ func (st *artFilesState) leave(a *App, s *artState) {
 	st.view = artFileView{seq: st.view.seq}
 	st.selected = ""
 	st.tabs = nil
+	st.docs = nil
+	st.closeConfirmOpen, st.closeConfirmPath = false, ""
+	st.edFocusPath = ""
 	if st.pending == "" {
 		st.extClient = nil
 	}
@@ -211,6 +227,23 @@ func (st *artFilesState) fileChanged(a *App, s *artState, path, event string) {
 	case "change", "add":
 		if path == open && !st.editing {
 			a.artLoadFile(s, open, false)
+		} else if d := st.doc(path); d != nil && !d.saving && s.cl(a) != nil && s.wsID != "" {
+			// 后台标签在磁盘上被改动时，静默刷新缓存或标记冲突，不覆盖未保存草稿。
+			cl, wsID := s.cl(a), s.wsID
+			go func() {
+				ctx, cancel := context.WithTimeout(artCtx(a), 15*time.Second)
+				defer cancel()
+				fc, err := cl.ArtFileContent(ctx, wsID, path, -1)
+				if err != nil || fc == nil || fc.TooLarge || fc.Truncated {
+					return
+				}
+				a.update(func() {
+					if s.wsID != wsID {
+						return
+					}
+					a.artSyncDocFromDisk(s, path, fc.Content)
+				})
+			}()
 		}
 	}
 }
@@ -373,7 +406,7 @@ func (a *App) artShowFile(s *artState, path string) {
 	if st.view.path == path && !st.view.missing {
 		return
 	}
-	st.mdCode = false
+	st.mdCode = st.isDirty(path)
 	a.artLoadFile(s, path, false)
 }
 
@@ -389,6 +422,12 @@ func (a *App) artLoadFile(s *artState, path string, unlimited bool) {
 	}
 	v.path = path
 	v.kind = artPreviewKind(path)
+	if v.kind == artKindText && v.content == nil {
+		if d := st.doc(path); d != nil && d.buf != nil {
+			txt := d.text()
+			v.content = &api.ArtFileContent{Path: path, Content: txt, Size: int64(len(txt))}
+		}
+	}
 	v.loading = v.content == nil && v.img == nil
 	v.missing = false
 	v.err = ""
@@ -472,7 +511,18 @@ func (a *App) artLoadFile(s *artState, path string, unlimited bool) {
 					}
 					return
 				}
-				v.content = fc
+				if !fc.TooLarge && !fc.Truncated {
+					a.artSyncDocFromDisk(s, path, fc.Content)
+				}
+				if d := st.doc(path); d != nil && d.dirty() {
+					txt := d.text()
+					cp := *fc
+					cp.Content = txt
+					cp.Size = int64(len(txt))
+					v.content = &cp
+				} else {
+					v.content = fc
+				}
 			})
 		}()
 	default:

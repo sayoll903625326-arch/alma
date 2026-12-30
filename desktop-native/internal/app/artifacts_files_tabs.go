@@ -18,8 +18,14 @@ func (st *artFilesState) openTab(file string) {
 		return
 	}
 	if !slices.Contains(st.tabs, file) {
-		if len(st.tabs) == artMaxFileTabs {
-			st.tabs = slices.Delete(st.tabs, 0, 1)
+		if len(st.tabs) >= artMaxFileTabs {
+			// 优先淘汰最旧的未修改标签，避免把未保存草稿挤出标签栏。
+			if evict := slices.IndexFunc(st.tabs, func(p string) bool { return !st.isDirty(p) }); evict >= 0 {
+				if st.docs != nil {
+					delete(st.docs, st.tabs[evict])
+				}
+				st.tabs = slices.Delete(st.tabs, evict, evict+1)
+			}
 		}
 		st.tabs = append(st.tabs, file)
 	}
@@ -37,11 +43,30 @@ func (a *App) artSwitchTab(s *artState, file string) {
 	}
 }
 
-// 关闭后台标签不触发文件读取。关闭当前标签优先显示右邻，其次左邻。
+// 关闭后台标签不触发文件读取；若存在未保存修改则先弹出确认。关闭当前标签优先显示右邻，其次左邻。
 func (a *App) artCloseTab(s *artState, file string) {
 	st := &s.files
 	if st.editing || st.saving {
 		return
+	}
+	if st.isDirty(file) {
+		st.closeConfirmOpen = true
+		st.closeConfirmPath = file
+		return
+	}
+	a.artForceCloseTab(s, file)
+}
+
+func (a *App) artForceCloseTab(s *artState, file string) {
+	st := &s.files
+	if st.editing || st.saving {
+		return
+	}
+	if st.docs != nil {
+		delete(st.docs, file)
+	}
+	if st.closeConfirmPath == file {
+		st.closeConfirmOpen, st.closeConfirmPath = false, ""
 	}
 	i := slices.Index(st.tabs, file)
 	if i >= 0 {
@@ -91,6 +116,20 @@ func (a *App) artMoveTabs(s *artState, old, dst string) {
 		}
 	}
 	st.tabs = tabs
+	if st.docs != nil {
+		nextDocs := make(map[string]*artCodeDoc, len(st.docs))
+		for file, d := range st.docs {
+			next := moved(file)
+			if next != file && d.buf != nil {
+				d.buf.SetLanguage(artEditorLang(next))
+			}
+			nextDocs[next] = d
+		}
+		st.docs = nextDocs
+	}
+	if st.closeConfirmPath != "" {
+		st.closeConfirmPath = moved(st.closeConfirmPath)
+	}
 	st.selected = moved(st.selected)
 	if next := moved(st.view.path); next != st.view.path {
 		// 保留当前滚动位置，但文件类型可能已变，必须丢弃旧内容和解码结果。
@@ -102,11 +141,19 @@ func (a *App) artMoveTabs(s *artState, old, dst string) {
 
 func (a *App) artDeleteTabs(s *artState, target string) {
 	st := &s.files
+	for file := range st.docs {
+		if artUnder(file, target) {
+			delete(st.docs, file)
+		}
+	}
+	if st.closeConfirmPath != "" && artUnder(st.closeConfirmPath, target) {
+		st.closeConfirmOpen, st.closeConfirmPath = false, ""
+	}
 	st.tabs = slices.DeleteFunc(st.tabs, func(file string) bool { return artUnder(file, target) })
 	if artUnder(st.view.path, target) {
 		st.saveSeq++
 		st.editing, st.saving = false, false
-		a.artCloseFile(s)
+		a.artForceCloseTab(s, st.view.path)
 	}
 }
 
@@ -163,9 +210,23 @@ func (a *App) artFileTabs(c *ui.Context, p *theme.Palette, s *artState) {
 					if b.Clicked() {
 						open = file
 					}
-					x := artFIBtn{size: 17, radius: radiusXs, icon: 11, fg: p.MutedForeground, hoverFg: p.Foreground, disabled: disabled}
-					if x.build(c.Key("close"), p, artFIX, i18n.T("artifactsUi.closeTab", "Close tab")+" · "+file).Clicked() || b.MiddleClicked() {
-						closeFile = file
+					dirty := st.isDirty(file)
+					if dirty && !tab.Hovered() {
+						dot := ui.ButtonBase(c.Key("close")).Size(17, 17).Radius(radiusXs).
+							Label(i18n.T("artifactsUi.closeTab", "Close tab")+" · "+file).
+							Tooltip(artEditorT("artifactsUi.unsavedChanges", "未保存的更改", "Unsaved changes")).
+							Disabled(disabled).Justify(ui.Center).AlignItems(ui.Center)
+						dot.Children(func() {
+							ui.Box(c).Size(6.5, 6.5).Radius(3.25).Background(p.Primary)
+						})
+						if dot.Clicked() || b.MiddleClicked() {
+							closeFile = file
+						}
+					} else {
+						x := artFIBtn{size: 17, radius: radiusXs, icon: 11, fg: p.MutedForeground, hoverFg: p.Foreground, disabled: disabled}
+						if x.build(c.Key("close"), p, artFIX, i18n.T("artifactsUi.closeTab", "Close tab")+" · "+file).Clicked() || b.MiddleClicked() {
+							closeFile = file
+						}
 					}
 				})
 			}

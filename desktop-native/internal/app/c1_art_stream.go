@@ -281,7 +281,7 @@ func (a *App) c1ArtStreamPath(s *artState, raw string) string {
 // stream shows).
 func (a *App) c1ArtStreamSelect(s *artState, raw string) {
 	path := a.c1ArtStreamPath(s, raw)
-	if path == "" || s.files.editing || s.files.saving {
+	if path == "" || s.files.editing || s.files.saving || s.files.currentDocDirty() {
 		return
 	}
 	st := &s.files

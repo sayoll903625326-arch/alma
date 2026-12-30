@@ -77,16 +77,19 @@ func (a *App) artPreview(c *ui.Context, p *theme.Palette, s *artState) {
 					FontSize(11).LineHeight(1.4).TextColor(fg)
 			})
 		}
+		useCodeEditor := a.artUseCodeEditor(s, v)
 		modeKey := "code"
 		switch {
 		case st.editing:
 			modeKey = "edit"
-		case v.content.Content == "":
+		case v.content.Content == "" && !useCodeEditor:
 			modeKey = "empty"
 		case artIsMarkdown(v.path) && !st.mdCode && !a.c1ArtViewStreaming(v):
 			modeKey = "md"
 		case artIsDelimited(v.path) && !st.mdCode && !a.c1ArtViewStreaming(v):
 			modeKey = "csv"
+		case useCodeEditor:
+			modeKey = "editor"
 		}
 		pane := ui.Column(c.Key("art-pv-mode")).Grow(1).FillWidth().MinHeight(0)
 		mcContentSwap(c, pane, v.path+"|"+modeKey)
@@ -94,6 +97,8 @@ func (a *App) artPreview(c *ui.Context, p *theme.Palette, s *artState) {
 			switch modeKey {
 			case "edit":
 				a.artEditor(c, p, s)
+			case "editor":
+				a.artCodeEditor(c, p, s)
 			case "empty":
 				artCentered(c.Key("art-pv-none"), func() {
 					ui.Icon(c, artFIFileCode).Size(39, 39).TextColor(p.MutedForeground.Alpha(0.5)).Margin(0, 0, 6.5, 0)
@@ -182,13 +187,61 @@ func (a *App) artPreviewHeader(c *ui.Context, p *theme.Palette, s *artState) {
 			SingleLine().Grow(1).Shrink(1).MinWidth(0).Ellipsis("…").Tooltip(v.path)
 		a.c1ArtHeadBadges(c, p, v) // c1_art_view.go: Writing, External
 		ready := v.content != nil && !v.missing && !v.loading
+		useCodeEditor := a.artUseCodeEditor(s, v)
+		inCodeEditor := useCodeEditor && (!md || st.mdCode) && !st.editing
 		if md && ready && !st.editing {
 			a.artMdSegment(c, p, s)
 			if artIsMarkdown(v.path) && !st.mdCode {
 				a.mdoButton(c, p, st, btn) // i955_outline.go
 			}
 		}
-		if st.editing || md && ready && s.wsID != "" && a.c1ArtEditable(v) {
+		if inCodeEditor {
+			d := st.doc(v.path)
+			dirty := d.dirty()
+			saving := d != nil && d.saving
+			if d != nil && d.saveErr != "" {
+				ui.Text(c, d.saveErr).FontSize(11).TextColor(p.Destructive).MaxWidth(200).NoWrap().Ellipsis("…").Shrink(0)
+			}
+			if dirty && !saving {
+				rb := ui.ButtonBase(c.Key("pv-revert")).Height(18.25).Radius(radiusMd).Padding(0, 6).Shrink(0).
+					Tooltip(artEditorT("artifactsUi.revertChanges", "放弃未保存的更改", "Revert unsaved changes"))
+				rfg := p.MutedForeground
+				if rb.Hovered() {
+					rb.Background(rowHover(p))
+					rfg = p.Foreground
+				}
+				rb.Children(func() {
+					ui.Text(c, artEditorT("artifactsUi.revert", "还原", "Revert")).FontSize(textXs).LineHeight(lhXs).TextColor(rfg).NoWrap()
+				})
+				if rb.Clicked() {
+					a.artRevertDoc(s, v.path)
+				}
+			}
+			if dirty || saving {
+				sb := ui.ButtonBase(c.Key("pv-save")).Height(18.25).Radius(radiusMd).Padding(0, 6.5).Gap(3.25).AlignItems(ui.Center).
+					Shrink(0).Background(p.Primary.Alpha(0.15)).Disabled(saving).
+					Tooltip(artEditorT("artifactsUi.saveFile", "保存文件 (Cmd/Ctrl+S)", "Save file (Cmd/Ctrl+S)"))
+				sb.Children(func() {
+					icon := artFISave
+					if saving {
+						icon = artFILoader2
+					}
+					ic := ui.Icon(c, icon).Size(9.75, 9.75).TextColor(p.Primary)
+					if saving {
+						ic.TransformOrigin(0.5, 0.5).Spinning("spin", time.Second)
+					}
+					ui.Text(c, i18n.T("artifactsUi.save", "Save")).FontSize(textXs).LineHeight(lhXs).TextColor(p.Primary).NoWrap()
+				})
+				if sb.Clicked() {
+					a.artSaveDoc(s, v.path, false)
+				}
+			}
+			if d != nil {
+				if btn.build(c.Key("pv-find"), p, artFISearch, artEditorT("artifactsUi.findInFile", "在文件中查找 (Cmd/Ctrl+F)", "Find in file (Cmd/Ctrl+F)")).Clicked() {
+					d.ed.Run(editor.Find)
+				}
+			}
+		} else if st.editing || md && ready && s.wsID != "" && a.c1ArtEditable(v) {
 			if st.editing {
 				if st.saveErr != "" {
 					ui.Text(c, st.saveErr).FontSize(11).TextColor(p.Destructive).MaxWidth(220).NoWrap().Ellipsis("…").Shrink(0)
@@ -235,7 +288,12 @@ func (a *App) artPreviewHeader(c *ui.Context, p *theme.Palette, s *artState) {
 					ui.Text(c, i18n.T("artifactsUi.edit", "Edit")).FontSize(textXs).LineHeight(lhXs).TextColor(efg).NoWrap()
 				})
 				if eb.Clicked() {
-					st.editing, st.draft, st.saveErr = true, v.content.Content, ""
+					if useCodeEditor {
+						st.mdCode = true
+						st.edFocusPath = v.path
+					} else {
+						st.editing, st.draft, st.saveErr = true, v.content.Content, ""
+					}
 				}
 			}
 		}

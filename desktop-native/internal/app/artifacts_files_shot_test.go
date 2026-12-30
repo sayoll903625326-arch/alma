@@ -89,12 +89,17 @@ func TestArtFilesBrowserShot(t *testing.T) {
 			tt.SetScale(2)
 			tt.Frame()
 			st.codeScroll.Y = float32(line-1) * artCodeRow
+			if view.name == "wide" {
+				if d := st.doc(appDir + file); d != nil {
+					d.ed.Insert("// 编辑中的示例代码\n")
+				}
+			}
 			for range 4 {
 				tt.Advance(100 * time.Millisecond)
 				tt.Frame()
 			}
-			if !tt.HasText("app") || !tt.HasText(appDir+file) || len(st.view.lines) == 0 {
-				t.Fatalf("incomplete explorer or code preview: %v", tt.Texts())
+			if !tt.HasText("app") || !tt.HasText(appDir+file) || st.doc(appDir+file) == nil || st.editorBounds.W <= 0 {
+				t.Fatalf("incomplete explorer or code editor: bounds=%+v texts=%v", st.editorBounds, tt.Texts())
 			}
 			var buf bytes.Buffer
 			if err := png.Encode(&buf, tt.Image()); err != nil {

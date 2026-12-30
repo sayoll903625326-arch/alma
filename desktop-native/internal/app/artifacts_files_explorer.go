@@ -610,6 +610,7 @@ func (a *App) artFileDialogs(c *ui.Context, p *theme.Palette, s *artState) {
 					st.expanded[d] = true
 				}
 				st.reveal = target
+				st.edFocusPath = target
 				a.artSelectFile(s, target)
 			}
 		})
@@ -660,6 +661,28 @@ func (a *App) artFileDialogs(c *ui.Context, p *theme.Palette, s *artState) {
 						st.clip.path = ""
 					}
 				})
+			}
+		})
+
+	// Unsaved changes confirmation when closing a dirty tab
+	g3AlertDialog(c, p, "art-close-dirty", &st.closeConfirmPres, st.closeConfirmOpen, func() {
+		st.closeConfirmOpen = false
+	},
+		artEditorT("artifactsUi.unsavedTitle", "未保存的更改", "Unsaved Changes"),
+		artEditorT("artifactsUi.unsavedCloseConfirm", `关闭前是否保存对 "{{name}}" 的更改？`, `Save changes to "{{name}}" before closing?`, "name", path.Base(st.closeConfirmPath)),
+		func() {
+			if g3AlertButton(c.Key("cancel"), p, false, i18n.T("common.cancel", "Cancel")).Clicked() {
+				st.closeConfirmOpen = false
+			}
+			if g3AlertButton(c.Key("discard"), p, true, artEditorT("artifactsUi.dontSave", "不保存", "Don't Save")).Clicked() {
+				target := st.closeConfirmPath
+				st.closeConfirmOpen = false
+				a.artForceCloseTab(s, target)
+			}
+			if sButton(c.Key("save-close"), p, btnPrimary, artEditorT("artifactsUi.saveAndClose", "保存", "Save"), false).Clicked() {
+				target := st.closeConfirmPath
+				st.closeConfirmOpen = false
+				a.artSaveDoc(s, target, true)
 			}
 		})
 }
